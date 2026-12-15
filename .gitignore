@@ -85,3 +85,6 @@ shellsafev2.bin
 firmware/libs/
 firmware/build/
 .vercel
+
+# Local demo recordings
+demo-recording/

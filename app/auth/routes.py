@@ -210,7 +210,10 @@ def change_password():
         return redirect(url_for('auth.login'))
     form = ChangePasswordForm()
     if form.validate_on_submit():
-        if not current_user.check_password(form.current_password.data):
+        # current_user may come from the session cache, which holds no password
+        # hash, so every check failed. Load the stored account instead.
+        user = User.get_by_id(current_user.id) or current_user
+        if not user.check_password(form.current_password.data):
             log_activity('Password change', 'Incorrect current password', 'Account', 'Failed', user=current_user)
             flash('The current password is incorrect.', 'error')
             return render_template('auth/change_password.html', title='Change password', form=form)
@@ -219,14 +222,14 @@ def change_password():
             flash(error, 'error')
             return render_template('auth/change_password.html', title='Change password', form=form)
         password_history = list(metadata.get('password_history', []))
-        if current_user.check_password(form.password.data) or any(check_password_hash(value, form.password.data) for value in password_history):
+        if user.check_password(form.password.data) or any(check_password_hash(value, form.password.data) for value in password_history):
             flash('Use a password you have not used before.', 'error')
             return render_template('auth/change_password.html', title='Change password', form=form)
-        previous_hash = current_user.password_hash
+        previous_hash = user.password_hash
         password_history = ([previous_hash] + password_history)[:5]
-        current_user.set_password(form.password.data)
-        current_user.temporary_password = False
-        current_user.save()
+        user.set_password(form.password.data)
+        user.temporary_password = False
+        user.save()
         db = get_firestore_service()
         db.db.collection('users').document(current_user.id).update({
             'password_history': password_history,
