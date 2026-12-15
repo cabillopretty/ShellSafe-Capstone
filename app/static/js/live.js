@@ -295,6 +295,13 @@
             serverReachable = true;
             try { apply(JSON.parse(event.data)); } catch (err) { /* ignore malformed frame */ }
         };
+        // Notifications share this connection as a named event; notifications.js
+        // listens for the DOM event and polls on its own when the stream is off.
+        stream.addEventListener('notifications', function (event) {
+            try {
+                document.dispatchEvent(new CustomEvent('shellsafe:notifications', { detail: JSON.parse(event.data) }));
+            } catch (err) { /* ignore malformed frame */ }
+        });
         stream.onerror = function () {
             // On Vercel the stream returns 204; keep polling and do not reopen
             // SSE (each attempt would pin a Function until the 300s timeout).
@@ -319,6 +326,7 @@
 
     window.ShellSafeLive = {
         get current() { return current; },
+        get streaming() { return !!stream && stream.readyState === 1; },
         refresh: pollOnce,
         humanizeAge: humanizeAge,
     };

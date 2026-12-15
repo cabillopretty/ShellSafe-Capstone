@@ -6,7 +6,7 @@
 {% macro nav_links() %}
 <ul class="nav">
     <li><a href="{{ url_for(home) }}" {% if request.endpoint == home %}aria-current="page"{% endif %}><i class="bi bi-grid" aria-hidden="true"></i><span>Overview</span></a></li>
-    <li><a href="{{ url_for(alerts_ep) }}" {% if request.endpoint in (alerts_ep, 'main.recently_deleted') %}aria-current="page"{% endif %}><i class="bi bi-bell" aria-hidden="true"></i><span>Alerts</span>{% if unread_alert_count|int %}<span class="nav-count" aria-label="{{ unread_alert_count }} unread">{{ unread_alert_count }}</span>{% endif %}</a></li>
+    <li><a href="{{ url_for(alerts_ep) }}" {% if request.endpoint in (alerts_ep, 'main.recently_deleted') %}aria-current="page"{% endif %}><i class="bi bi-bell" aria-hidden="true"></i><span>Alerts</span><span class="nav-count" data-alert-count aria-label="{{ unread_alert_count }} unread" {% if not unread_alert_count|int %}hidden{% endif %}>{{ unread_alert_count }}</span></a></li>
     {% if is_admin %}
     <li><a href="{{ url_for('main.data_history') }}" {% if request.endpoint == 'main.data_history' %}aria-current="page"{% endif %}><i class="bi bi-graph-up" aria-hidden="true"></i><span>Data history</span></a></li>
     <li><a href="{{ url_for('main.ml_model') }}" {% if request.endpoint == 'main.ml_model' %}aria-current="page"{% endif %}><i class="bi bi-diagram-3" aria-hidden="true"></i><span>Prediction model</span></a></li>
@@ -54,6 +54,10 @@
 <body
     data-sensor-stream-url="{{ url_for('main.api_sensor_stream') }}"
     data-sensor-poll-url="{{ url_for('main.api_sensor_data') }}"
+    data-notif-url="{{ url_for('main.api_notifications') }}"
+    data-notif-readall-url="{{ url_for('main.api_notifications_read_all') }}"
+    data-notif-state-url="{{ url_for('main.api_notification_state', notification_id='__ID__', state='__STATE__') }}"
+    data-csrf-token="{{ csrf_token() }}"
 >
 <a class="visually-hidden" href="#main">Skip to content</a>
 <div class="app">
@@ -67,12 +71,29 @@
         <header class="topbar">
             <button class="btn btn-ghost btn-icon menu-btn" type="button" data-open-drawer aria-label="Open menu" aria-controls="navDrawer">
                 <i class="bi bi-list" aria-hidden="true" style="font-size: 18px;"></i>
-                {% if unread_alert_count|int %}<span class="count" aria-hidden="true"></span>{% endif %}
+                <span class="count" data-alert-dot aria-hidden="true" {% if not unread_alert_count|int %}hidden{% endif %}></span>
             </button>
             <a class="topbar-logo" href="{{ url_for(home) }}"><img src="{{ url_for('static', filename='img/NAVLOGO.png') }}" alt="ShellSafe"></a>
             <span class="topbar-title">{{ 'Administrator' if is_admin else 'Authority' }} / <strong>{{ title or 'Overview' }}</strong></span>
             <span class="spacer"></span>
             {% if L %}{{ live_status(L) }}{% endif %}
+            <div class="notif" data-notif>
+                <button class="btn btn-ghost btn-icon notif-btn" type="button" data-notif-toggle
+                        aria-haspopup="true" aria-expanded="false" aria-controls="notifPanel"
+                        aria-label="Notifications{% if notif_unread %}, {{ notif_unread }} unread{% endif %}">
+                    <i class="bi bi-bell" aria-hidden="true"></i>
+                    <span class="notif-badge" data-notif-badge {% if not notif_unread %}hidden{% endif %}>{{ notif_unread }}</span>
+                </button>
+                <section class="notif-panel" id="notifPanel" data-notif-panel hidden aria-label="Notifications">
+                    <header class="notif-head">
+                        <h2>Notifications</h2>
+                        <button class="btn btn-ghost notif-readall" type="button" data-notif-readall>Mark all read</button>
+                    </header>
+                    <ul class="notif-list" data-notif-list>
+                        <li class="notif-empty">Loading…</li>
+                    </ul>
+                </section>
+            </div>
         </header>
         <main id="main" class="page enter">
             {% block content %}{% endblock %}
@@ -102,9 +123,12 @@
     </form>
 </dialog>
 
+<div class="toast-stack" data-toast-stack role="region" aria-label="New notifications" aria-live="polite"></div>
+
 {% if L %}<script type="application/json" id="liveInitial">{{ L|tojson }}</script>{% endif %}
 <script src="{{ url_for('static', filename='js/ui.js') }}?v={{ asset_version }}"></script>
 <script src="{{ url_for('static', filename='js/live.js') }}?v={{ asset_version }}"></script>
+<script src="{{ url_for('static', filename='js/notifications.js') }}?v={{ asset_version }}"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

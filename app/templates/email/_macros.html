@@ -1,0 +1,35 @@
+{% macro para(text) -%}
+<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#4c5057;">{{ text }}</p>
+{%- endmacro %}
+
+{% macro button(label, url) -%}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" class="btn" style="margin:8px 0 24px;">
+  <tr>
+    <td style="border-radius:6px;background:#2261dd;">
+      <a href="{{ url }}" style="display:inline-block;padding:12px 24px;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:6px;">{{ label }}</a>
+    </td>
+  </tr>
+</table>
+{%- endmacro %}
+
+{% macro link_fallback(url) -%}
+<p style="margin:0 0 16px;font-size:13px;line-height:1.6;color:#6b6f75;">
+  If the button doesn't work, copy this link into your browser:<br>
+  <a href="{{ url }}" style="color:#2261dd;word-break:break-all;">{{ url }}</a>
+</p>
+{%- endmacro %}
+
+{% macro code_box(label, value) -%}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 20px;">
+  <tr>
+    <td style="background:#ebf4ff;border-radius:6px;padding:14px 16px;">
+      <div style="font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:#4c5057;margin-bottom:4px;">{{ label }}</div>
+      <div style="font-family:Consolas,Menlo,monospace;font-size:18px;font-weight:600;color:#15181e;word-break:break-all;">{{ value }}</div>
+    </td>
+  </tr>
+</table>
+{%- endmacro %}
+
+{% macro note(text) -%}
+<p style="margin:0;padding-top:16px;border-top:1px solid #e4e6e8;font-size:13px;line-height:1.6;color:#6b6f75;">{{ text }}</p>
+{%- endmacro %}

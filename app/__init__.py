@@ -67,7 +67,9 @@ def create_app(config_class=None):
         if request.endpoint in exempt:
             return None
 
-        from app.security_service import get_security_metadata, parse_timestamp, utcnow
+        from flask import session
+        from flask_login import logout_user
+        from app.security_service import get_security_metadata, temporary_password_expired
         metadata = get_security_metadata(current_user)
         if not metadata.get('is_active', True):
             flash('This account has been deactivated.', 'error')
@@ -75,16 +77,14 @@ def create_app(config_class=None):
         if not metadata.get('email_verified', False):
             flash('Verify your email address before accessing ShellSafe.', 'warning')
             return redirect(url_for('auth.profile'))
+        if temporary_password_expired(metadata):
+            # Sign out but keep the temporary flag, so the expired password
+            # cannot become a permanent one.
+            logout_user()
+            session.pop('_user_cache', None)
+            flash('Your temporary password has expired. Use Forgot Password to reset it.', 'error')
+            return redirect(url_for('auth.login'))
         if metadata.get('temporary_password', False):
-            expires = parse_timestamp(metadata.get('temporary_password_expires_at'))
-            if expires is None or expires <= utcnow():
-                from app.firestore_service import get_firestore_service
-                get_firestore_service().db.collection('users').document(current_user.id).update({
-                    'temporary_password': False,
-                    'temporary_password_expires_at': None,
-                })
-                flash('Your temporary password has expired. Use Forgot Password to reset it.', 'error')
-                return redirect(url_for('auth.login'))
             flash('Change your temporary password before continuing.', 'warning')
             return redirect(url_for('auth.change_password'))
         return None
@@ -124,6 +124,24 @@ def create_app(config_class=None):
         except Exception:
             count = 0
         return {'unread_alert_count': count}
+
+    @app.context_processor
+    def inject_csrf_token():
+        # Templates (and the notification JS, via a data attribute) need the
+        # token; the app does not enable CSRFProtect globally.
+        from flask_wtf.csrf import generate_csrf
+        return {'csrf_token': generate_csrf}
+
+    @app.context_processor
+    def inject_notification_count():
+        from flask_login import current_user
+        if not current_user.is_authenticated:
+            return {'notif_unread': 0}
+        try:
+            from app.notification_service import get_feed
+            return {'notif_unread': get_feed(current_user.id, current_user.role)['unread']}
+        except Exception:
+            return {'notif_unread': 0}
 
     @app.context_processor
     def inject_shell_live():

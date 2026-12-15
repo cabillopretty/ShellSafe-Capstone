@@ -1,6 +1,182 @@
 {% extends "dashboard_base.html" %}
+{% from "_ui.html" import flashes with context %}
+
+{% set filter_labels = {'q': 'Search', 'role': 'Role', 'action': 'Activity', 'module': 'Module', 'status': 'Status', 'user': 'User', 'date_start': 'From', 'date_end': 'To'} %}
+{% set module_icons = {'Authentication': 'bi-box-arrow-in-right', 'Account': 'bi-person', 'Audit': 'bi-journal-text'} %}
+
 {% block content %}
-<div class="page-head"><div><p class="eyebrow">Audit</p><h1>Activity logs</h1></div><a class="btn btn-primary" href="{{ url_for('main.activity_logs', export=1, q=search, role=role_filter, action=action_filter, user=user_filter, date_start=date_start, date_end=date_end) }}">Export CSV</a></div>
-<form class="panel" method="get" style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr 1fr auto;gap:10px;margin-bottom:16px"><input class="input" name="q" value="{{ search }}" placeholder="Search"><select class="input" name="role"><option value="">All roles</option><option value="admin" {% if role_filter=='admin' %}selected{% endif %}>Admin</option><option value="authority" {% if role_filter=='authority' %}selected{% endif %}>Authority</option></select><input class="input" name="action" value="{{ action_filter }}" placeholder="Activity"><input class="input" name="user" value="{{ user_filter }}" placeholder="User"><input class="input" type="date" name="date_start" value="{{ date_start }}"><input class="input" type="date" name="date_end" value="{{ date_end }}"><button class="btn btn-primary" type="submit">Filter</button></form>
-<div class="panel"><div class="table-wrap"><table><thead><tr><th>Date/time</th><th>User</th><th>Role</th><th>Activity</th><th>Module</th><th>Status</th><th>Details</th></tr></thead><tbody>{% for log in records %}<tr><td>{{ log.timestamp }}</td><td>{{ log.user_name }}</td><td>{{ log.user_role|title }}</td><td>{{ log.action }}</td><td>{{ log.module }}</td><td>{{ log.status }}</td><td>{{ log.description }}</td></tr>{% else %}<tr><td colspan="7">No matching activity records.</td></tr>{% endfor %}</tbody></table></div>{% if total > per_page %}<p>Page {{ page }} · {{ total }} records</p>{% endif %}</div>
+<div class="page-head">
+    <div class="page-head-text">
+        <p class="eyebrow">Audit</p>
+        <h1>Activity logs</h1>
+        <p>Every sign-in, account change and administrative action, recorded automatically. Records can't be edited or deleted. Times are Philippine time.</p>
+    </div>
+    <div class="actions">
+        <a class="btn btn-quiet" href="{{ url_for('main.activity_logs', export=1, **active_filters) }}">
+            <i class="bi bi-download" aria-hidden="true"></i> Export CSV{% if active_filters %} ({{ total }}){% endif %}
+        </a>
+    </div>
+</div>
+
+{{ flashes() }}
+
+<section class="metrics metrics-3" aria-label="Log summary">
+    <div class="metric">
+        <span class="metric-label">{{ 'Matching records' if active_filters else 'Records' }}</span>
+        <span class="metric-value"><span class="num">{{ total }}</span></span>
+        <span class="metric-foot metric-last">{{ 'of the latest ' ~ scanned if active_filters else 'Latest ' ~ scanned ~ ' shown' }}</span>
+    </div>
+    <div class="metric">
+        <span class="metric-label">Failed</span>
+        <span class="metric-value"><span class="num">{{ failed }}</span></span>
+        <span class="metric-foot metric-last">
+            {% if failed and filters.status != 'failed' %}<a href="{{ url_for('main.activity_logs', **dict(active_filters, status='failed')) }}">Show only failed</a>
+            {% elif failed %}Blocked sign-ins, email errors{% else %}Nothing failed{% endif %}
+        </span>
+    </div>
+    <div class="metric">
+        <span class="metric-label">Last 24 hours</span>
+        <span class="metric-value"><span class="num">{{ last_day }}</span></span>
+        <span class="metric-foot metric-last">{{ 'records' if last_day != 1 else 'record' }}{{ ' matching' if active_filters }}</span>
+    </div>
+</section>
+
+<section class="panel" aria-labelledby="filterTitle">
+    <h2 id="filterTitle" class="visually-hidden">Filter records</h2>
+    <form method="get" class="log-filters">
+        <div class="field field-wide">
+            <label for="f-q">Search</label>
+            <span class="search">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input class="input" id="f-q" name="q" type="search" value="{{ filters.q }}" placeholder="User, activity, details…">
+            </span>
+        </div>
+        <div class="field">
+            <label for="f-action">Activity</label>
+            <select class="select" id="f-action" name="action">
+                <option value="">All activities</option>
+                {% for a in actions %}<option value="{{ a }}" {% if filters.action == a %}selected{% endif %}>{{ a }}</option>{% endfor %}
+            </select>
+        </div>
+        <div class="field">
+            <label for="f-module">Module</label>
+            <select class="select" id="f-module" name="module">
+                <option value="">All modules</option>
+                {% for m in modules %}<option value="{{ m }}" {% if filters.module == m %}selected{% endif %}>{{ m }}</option>{% endfor %}
+            </select>
+        </div>
+        <div class="field">
+            <label for="f-role">Role</label>
+            <select class="select" id="f-role" name="role">
+                <option value="">All roles</option>
+                {% for value, label in [('admin', 'Admin'), ('authority', 'Authority'), ('system', 'System')] %}
+                <option value="{{ value }}" {% if filters.role == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="field">
+            <label for="f-status">Status</label>
+            <select class="select" id="f-status" name="status">
+                <option value="">Any status</option>
+                <option value="success" {% if filters.status == 'success' %}selected{% endif %}>Success</option>
+                <option value="failed" {% if filters.status == 'failed' %}selected{% endif %}>Failed</option>
+            </select>
+        </div>
+        <div class="field">
+            <label for="f-user">User</label>
+            <input class="input" id="f-user" name="user" value="{{ filters.user }}" placeholder="Email contains…" autocomplete="off">
+        </div>
+        <div class="field">
+            <label for="f-from">From</label>
+            <input class="input" id="f-from" type="date" name="date_start" value="{{ filters.date_start }}">
+        </div>
+        <div class="field">
+            <label for="f-to">To</label>
+            <input class="input" id="f-to" type="date" name="date_end" value="{{ filters.date_end }}">
+        </div>
+        <div class="log-filter-actions">
+            <button class="btn btn-primary" type="submit"><i class="bi bi-funnel" aria-hidden="true"></i> Apply</button>
+            {% if active_filters %}<a class="btn btn-ghost" href="{{ url_for('main.activity_logs') }}">Clear</a>{% endif %}
+        </div>
+    </form>
+    {% if active_filters %}
+    <div class="chips" aria-label="Active filters">
+        {% for key, value in active_filters.items() %}
+        {% set rest = dict(active_filters) %}{% set _ = rest.pop(key) %}
+        <a class="chip" href="{{ url_for('main.activity_logs', **rest) }}" aria-label="Remove filter {{ filter_labels[key] }}: {{ value }}">
+            <span class="chip-key">{{ filter_labels[key] }}</span> {{ value|title if key in ('role', 'status') else value }} <i class="bi bi-x" aria-hidden="true"></i>
+        </a>
+        {% endfor %}
+    </div>
+    {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="recordsTitle">
+    <div class="panel-head">
+        <h2 id="recordsTitle">Records</h2>
+        {% if total %}<span class="tag tag-plain">{{ (page - 1) * per_page + 1 }}–{{ [page * per_page, total]|min }} of {{ total }}</span>{% endif %}
+    </div>
+    {% if records %}
+    <div class="table-wrap">
+        <table class="table log-table">
+            <thead>
+                <tr>
+                    <th scope="col">When</th>
+                    <th scope="col">User</th>
+                    <th scope="col">Activity</th>
+                    <th scope="col">Module</th>
+                    <th scope="col">Status</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for log in records %}
+                {% set st = (log.status or '')|lower %}
+                <tr {% if st == 'failed' %}class="is-failed"{% endif %}>
+                    <td class="log-when">
+                        <time datetime="{{ log.timestamp|localtime('%Y-%m-%dT%H:%M:%S+08:00') }}">
+                            <span class="log-date">{{ log.timestamp|localtime('%b %d, %Y') }}</span>
+                            <span class="log-time">{{ log.timestamp|localtime('%I:%M:%S %p') }}</span>
+                        </time>
+                    </td>
+                    <td class="log-user">
+                        <div class="account-cell">
+                            <span class="avatar" aria-hidden="true">{{ (log.user_name or 'S')[0]|upper }}</span>
+                            <span class="account-id">
+                                <span class="account-email" title="{{ log.user_name }}">{{ log.user_name or 'System' }}</span>
+                                <span class="account-sub">{{ (log.user_role or 'system')|title }}</span>
+                            </span>
+                        </div>
+                    </td>
+                    <td class="log-activity">
+                        <span class="log-action">{{ log.action }}</span>
+                        {% if log.description %}<span class="log-desc">{{ log.description }}</span>{% endif %}
+                    </td>
+                    <td data-label="Module"><span class="tag"><i class="bi {{ module_icons.get(log.module, 'bi-dot') }}" aria-hidden="true"></i>{{ log.module or '—' }}</span></td>
+                    <td data-label="Status">
+                        {% if st == 'success' %}<span class="badge badge-ok">Success</span>
+                        {% elif st == 'failed' %}<span class="badge badge-high">Failed</span>
+                        {% else %}<span class="badge">{{ log.status or '—' }}</span>{% endif %}
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if pages > 1 %}
+    <nav class="pager" aria-label="Pages">
+        {% if page > 1 %}<a class="btn btn-quiet btn-sm" href="{{ url_for('main.activity_logs', page=page - 1, **active_filters) }}"><i class="bi bi-chevron-left" aria-hidden="true"></i> Newer</a>
+        {% else %}<span class="btn btn-quiet btn-sm" aria-disabled="true"><i class="bi bi-chevron-left" aria-hidden="true"></i> Newer</span>{% endif %}
+        <span class="pager-info">Page {{ page }} of {{ pages }}</span>
+        {% if page < pages %}<a class="btn btn-quiet btn-sm" href="{{ url_for('main.activity_logs', page=page + 1, **active_filters) }}">Older <i class="bi bi-chevron-right" aria-hidden="true"></i></a>
+        {% else %}<span class="btn btn-quiet btn-sm" aria-disabled="true">Older <i class="bi bi-chevron-right" aria-hidden="true"></i></span>{% endif %}
+    </nav>
+    {% endif %}
+    {% else %}
+    <div class="empty">
+        <i class="bi bi-journal-x" aria-hidden="true"></i>
+        <strong>{{ 'No matching records' if active_filters else 'No activity recorded yet' }}</strong>
+        {% if active_filters %}<a href="{{ url_for('main.activity_logs') }}">Clear all filters</a>{% else %}Sign-ins and account changes will appear here.{% endif %}
+    </div>
+    {% endif %}
+</section>
 {% endblock %}

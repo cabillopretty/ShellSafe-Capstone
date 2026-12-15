@@ -5,7 +5,7 @@
 <div class="page-head">
     <div class="page-head-text">
         <h1>Alerts</h1>
-        <p>{{ unread_alert_count }} unread · raised automatically when a live probe crosses its alert threshold.</p>
+        <p><span data-alert-unread-text>{{ unread_alert_count }}</span> unread · raised automatically when a live probe crosses its alert threshold.</p>
     </div>
     <div class="actions">
         <form action="{{ url_for('main.mark_all_read') }}" method="POST">

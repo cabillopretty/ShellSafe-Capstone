@@ -26,7 +26,7 @@ from app.threshold_service import (
     set_thresholds,
     thresholds_for_form,
 )
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import csv
 import io
 import json
@@ -41,7 +41,9 @@ def role_required(role):
                 flash("You don't have permission to access this page.")
                 return redirect(url_for('main.index'))
 
-            from app.security_service import get_security_metadata, parse_timestamp, utcnow
+            from flask import session
+            from flask_login import logout_user
+            from app.security_service import get_security_metadata, temporary_password_expired
             metadata = get_security_metadata(current_user)
             if not metadata.get('is_active', True):
                 flash('This account has been deactivated.', 'error')
@@ -49,16 +51,13 @@ def role_required(role):
             if not metadata.get('email_verified', False):
                 flash('Verify your email address before accessing ShellSafe.', 'warning')
                 return redirect(url_for('auth.profile'))
+            if temporary_password_expired(metadata):
+                # Keep the flag set so the expired password stays unusable.
+                logout_user()
+                session.pop('_user_cache', None)
+                flash('Your temporary password has expired. Use Forgot Password to reset it.', 'error')
+                return redirect(url_for('auth.login'))
             if metadata.get('temporary_password', False):
-                expires = parse_timestamp(metadata.get('temporary_password_expires_at'))
-                if expires is None or expires <= utcnow():
-                    from app.firestore_service import get_firestore_service
-                    get_firestore_service().db.collection('users').document(current_user.id).update({
-                        'temporary_password': False,
-                        'temporary_password_expires_at': None,
-                    })
-                    flash('Your temporary password has expired. Use Forgot Password to reset it.', 'error')
-                    return redirect(url_for('auth.login'))
                 return redirect(url_for('auth.change_password'))
             return f(*args, **kwargs)
         return decorated_function
@@ -167,6 +166,18 @@ def mark_read(alert_id):
     
     db.update_alert(alert_id, {'is_acknowledged': True})
     flash('Alert marked as read.', 'success')
+    return _alerts_home()
+
+@bp.route('/alerts/mark_unread/<alert_id>', methods=['POST'])
+@login_required
+def mark_unread(alert_id):
+    db = get_firestore_service()
+    alert_doc = db.db.collection('alerts').document(alert_id).get()
+    if not alert_doc.exists:
+        flash('Alert not found.', 'error')
+        return _alerts_home()
+    db.update_alert(alert_id, {'is_acknowledged': False})
+    flash('Alert marked as unread.', 'success')
     return _alerts_home()
 
 @bp.route('/alerts/delete/<alert_id>', methods=['POST'])
@@ -430,7 +441,7 @@ def threshold_settings():
 def admin_accounts():
     from app.auth.forms import CreateAuthorityForm
     from app.security_service import generate_temporary_password, validate_password, secure_token, token_digest, utcnow, log_activity
-    from app.email_service import send_email
+    from app.email_service import send_account_created_email, send_temporary_password_email
 
     form = CreateAuthorityForm()
     db = get_firestore_service()
@@ -471,24 +482,29 @@ def admin_accounts():
             'created_at': utcnow(),
         })
         verification_link = url_for('auth.verify_email', token=verification_token, _external=True)
+        log_activity('Account created', f'Authority account provisioned for {email}', 'Account', 'Success', user=current_user, record_id=ref.id)
         try:
-            send_email(
-                email,
-                'Your ShellSafe account',
-                f'An administrator created your account. Sign in with this temporary password: {temporary_password}\n\nVerify: {verification_link}\nThe temporary password expires in {os.environ.get("TEMP_PASSWORD_HOURS", "24")} hours.',
-                f'<p>An administrator created your ShellSafe account.</p><p>Temporary password: <strong>{temporary_password}</strong></p><p><a href="{verification_link}">Verify email</a></p>',
+            send_account_created_email(
+                email, 'authority', temporary_password, verification_link,
+                url_for('auth.login', _external=True),
+                temp_hours=int(os.environ.get('TEMP_PASSWORD_HOURS', '24')),
+                verify_hours=int(os.environ.get('EMAIL_VERIFICATION_HOURS', '24')),
             )
         except Exception as exc:
             current_app.logger.warning('Account delivery email failed: %s', exc)
+            log_activity('Account email failed', f'Welcome email to {email} could not be sent: {exc}', 'Account', 'Failed', user=current_user, record_id=ref.id)
+            flash('Account created, but the welcome email could not be sent, so the user has not received their '
+                  'temporary password. Check the SMTP settings, then use "Reset temporary password" to send it again.', 'warning')
+            return redirect(url_for('main.admin_accounts'))
 
-        log_activity('Account created', 'Authority account provisioned', 'Account', 'Success', user=current_user, record_id=ref.id)
-        flash('Authority account created. A verification email and temporary password were delivered securely.', 'success')
+        flash(f'Authority account created. A verification link and temporary password were emailed to {email}.', 'success')
         return redirect(url_for('main.admin_accounts'))
 
+    from app.security_service import temporary_password_expired
     users = []
     for doc in db.db.collection('users').order_by('created_at', direction='DESCENDING').stream():
         data = doc.to_dict()
-        users.append({'id': doc.id, **data})
+        users.append({'id': doc.id, **data, 'temp_expired': temporary_password_expired(data)})
     return render_template('admin_accounts.html', title='User accounts', form=form, users=users)
 
 
@@ -497,7 +513,7 @@ def admin_accounts():
 @role_required('admin')
 def admin_account_action(user_id, action):
     from app.security_service import log_activity, utcnow, generate_temporary_password, secure_token, token_digest
-    from app.email_service import send_email
+    from app.email_service import send_account_created_email, send_temporary_password_email
 
     db = get_firestore_service()
     ref = db.db.collection('users').document(user_id)
@@ -525,24 +541,29 @@ def admin_account_action(user_id, action):
             'temporary_password_expires_at': expires,
             'updated_at': utcnow(),
         })
-        token = secure_token()
-        db.db.collection('security_tokens').document(token_digest(token)).set({
-            'user_id': user_id,
-            'kind': 'verify',
-            'expires_at': utcnow() + timedelta(hours=int(os.environ.get('EMAIL_VERIFICATION_HOURS', '24'))),
-            'used': False,
-            'created_at': utcnow(),
-        })
+        verify_link = None
+        if not data.get('email_verified', False):
+            # Unverified accounts cannot sign in, so resend a fresh link too.
+            token = secure_token()
+            db.db.collection('security_tokens').document(token_digest(token)).set({
+                'user_id': user_id,
+                'kind': 'verify',
+                'expires_at': utcnow() + timedelta(hours=int(os.environ.get('EMAIL_VERIFICATION_HOURS', '24'))),
+                'used': False,
+                'created_at': utcnow(),
+            })
+            verify_link = url_for('auth.verify_email', token=token, _external=True)
+        log_activity('Password reset by administrator', f'Temporary password issued for {data.get("email_id")}', 'Account', 'Success', user=current_user, record_id=user_id)
         try:
-            send_email(
-                data.get('email_id'),
-                'Your ShellSafe temporary password',
-                f'An administrator reset your password. Temporary password: {temporary_password}\nThis password expires in {os.environ.get("TEMP_PASSWORD_HOURS", "24")} hours.',
+            send_temporary_password_email(
+                data.get('email_id'), temporary_password, url_for('auth.login', _external=True),
+                temp_hours=int(os.environ.get('TEMP_PASSWORD_HOURS', '24')), verify_link=verify_link,
             )
+            flash(f'New temporary password emailed to {data.get("email_id")}.', 'success')
         except Exception as exc:
             current_app.logger.warning('Temporary password email failed: %s', exc)
-        log_activity('Password reset by administrator', 'Temporary password issued', 'Account', 'Success', user=current_user, record_id=user_id)
-        flash('Temporary password reset and delivered by email.', 'success')
+            log_activity('Account email failed', f'Temporary password email to {data.get("email_id")} could not be sent: {exc}', 'Account', 'Failed', user=current_user, record_id=user_id)
+            flash('A new temporary password was set, but the email could not be sent. Check the SMTP settings and try again.', 'warning')
     else:
         flash('Unknown account action.', 'error')
     return redirect(url_for('main.admin_accounts'))
@@ -552,69 +573,166 @@ def admin_account_action(user_id, action):
 @login_required
 @role_required('admin')
 def activity_logs():
-    from app.security_service import parse_timestamp
+    from app.security_service import parse_timestamp, log_activity
+    from app.alert_helpers import format_local, MANILA
     db = get_firestore_service()
     search = (request.args.get('q') or '').strip().lower()
     role = (request.args.get('role') or '').strip().lower()
-    action = (request.args.get('action') or '').strip().lower()
+    action = (request.args.get('action') or '').strip()
+    module = (request.args.get('module') or '').strip()
+    status = (request.args.get('status') or '').strip().lower()
     user_filter = (request.args.get('user') or '').strip().lower()
     date_start = (request.args.get('date_start') or '').strip()
     date_end = (request.args.get('date_end') or '').strip()
     export = request.args.get('export') == '1'
 
+    def manila_day_to_utc(value: str, add_days: int = 0):
+        """A YYYY-MM-DD picked in Philippine time -> naive UTC midnight boundary."""
+        try:
+            day = datetime.fromisoformat(value) + timedelta(days=add_days)
+        except ValueError:
+            return None
+        return day.replace(tzinfo=MANILA).astimezone(timezone.utc).replace(tzinfo=None)
+
+    start_utc = manila_day_to_utc(date_start) if date_start else None
+    end_utc = manila_day_to_utc(date_end, 1) if date_end else None
+
     docs = list(db.db.collection('activity_logs').order_by('timestamp', direction='DESCENDING').limit(1000).stream())
+    all_items = [{'id': doc.id, **doc.to_dict()} for doc in docs]
+    actions = sorted({str(i.get('action')) for i in all_items if i.get('action')})
+    modules = sorted({str(i.get('module')) for i in all_items if i.get('module')})
+
     records = []
-    for doc in docs:
-        item = {'id': doc.id, **doc.to_dict()}
-        haystack = ' '.join(str(item.get(key, '')) for key in ('user_name', 'user_role', 'action', 'description', 'module', 'status')).lower()
+    for item in all_items:
+        haystack = ' '.join(str(item.get(key, '')) for key in ('user_name', 'user_role', 'action', 'description', 'module', 'status', 'record_id')).lower()
         if search and search not in haystack:
             continue
         if role and str(item.get('user_role', '')).lower() != role:
             continue
-        if action and action not in str(item.get('action', '')).lower():
+        if action and str(item.get('action', '')) != action:
+            continue
+        if module and str(item.get('module', '')) != module:
+            continue
+        if status and str(item.get('status', '')).lower() != status:
             continue
         if user_filter and user_filter not in str(item.get('user_name', '')).lower():
             continue
-        if date_start or date_end:
+        if start_utc or end_utc:
             timestamp = parse_timestamp(item.get('timestamp'))
-            if date_start:
-                try:
-                    if timestamp < datetime.fromisoformat(date_start):
-                        continue
-                except ValueError:
-                    pass
-            if date_end:
-                try:
-                    if timestamp >= datetime.fromisoformat(date_end) + timedelta(days=1):
-                        continue
-                except ValueError:
-                    pass
+            if timestamp is None:
+                continue
+            if start_utc and timestamp < start_utc:
+                continue
+            if end_utc and timestamp >= end_utc:
+                continue
         records.append(item)
 
     if export:
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow(['Log ID', 'User ID', 'User Name', 'Role', 'Action', 'Description', 'Module', 'Record ID', 'Status', 'Timestamp'])
+        writer.writerow(['Log ID', 'Date/time (PHT)', 'User ID', 'User', 'Role', 'Action', 'Description', 'Module', 'Record ID', 'Status'])
         for item in records:
-            writer.writerow([item.get('id'), item.get('user_id'), item.get('user_name'), item.get('user_role'), item.get('action'), item.get('description'), item.get('module'), item.get('record_id'), item.get('status'), item.get('timestamp')])
+            writer.writerow([item.get('id'), format_local(item.get('timestamp'), '%Y-%m-%d %H:%M:%S'),
+                             item.get('user_id'), item.get('user_name'), item.get('user_role'), item.get('action'),
+                             item.get('description'), item.get('module'), item.get('record_id'), item.get('status')])
         response = Response(output.getvalue(), mimetype='text/csv')
         response.headers['Content-Disposition'] = 'attachment; filename=shellsafe-audit-log.csv'
-        log_activity('Activity logs exported', 'Admin exported filtered audit records', 'Audit', 'Success', user=current_user)
+        log_activity('Activity logs exported', f'Admin exported {len(records)} filtered audit records', 'Audit', 'Success', user=current_user)
         return response
 
-    page = max(1, int(request.args.get('page', 1)))
     per_page = 25
     total = len(records)
-    records = records[(page - 1) * per_page:page * per_page]
-    return render_template('activity_logs.html', title='Activity logs', records=records,
-                           search=search, role_filter=role, action_filter=action,
-                           user_filter=user_filter, date_start=date_start, date_end=date_end,
-                           page=page, per_page=per_page, total=total)
+    pages = max(1, -(-total // per_page))
+    try:
+        page = min(max(1, int(request.args.get('page', 1))), pages)
+    except ValueError:
+        page = 1
+    failed = sum(1 for r in records if str(r.get('status', '')).lower() == 'failed')
+    day_ago = datetime.utcnow() - timedelta(hours=24)
+    last_day = sum(1 for r in records if (parse_timestamp(r.get('timestamp')) or datetime.min) >= day_ago)
+    filters = {'q': search, 'role': role, 'action': action, 'module': module, 'status': status,
+               'user': user_filter, 'date_start': date_start, 'date_end': date_end}
+    active_filters = {k: v for k, v in filters.items() if v}
+    return render_template('activity_logs.html', title='Activity logs',
+                           records=records[(page - 1) * per_page:page * per_page],
+                           filters=filters, active_filters=active_filters,
+                           actions=actions, modules=modules,
+                           page=page, pages=pages, per_page=per_page, total=total,
+                           failed=failed, last_day=last_day, scanned=len(all_items))
 
 @bp.route('/api/sensor-data')
 @login_required
 def api_sensor_data():
-    return jsonify(build_live_payload())
+    payload = build_live_payload()
+    if os.environ.get('VERCEL') == '1':
+        # No background sampler on Vercel: while someone is watching, each
+        # poll doubles as the alert check (throttled and de-duplicated in
+        # run_alert_check, so polling clients cannot create duplicates).
+        try:
+            from app.live_alert_sync import run_alert_check
+            run_alert_check(payload.get('sensor_data'))
+        except Exception as exc:
+            current_app.logger.warning('Alert check during poll failed: %s', exc)
+    return jsonify(payload)
+
+
+def _check_json_csrf():
+    """JSON endpoints send the CSRF token in the X-CSRFToken header."""
+    from flask_wtf.csrf import validate_csrf
+    from wtforms import ValidationError
+    try:
+        validate_csrf(request.headers.get('X-CSRFToken', ''))
+    except ValidationError:
+        abort(400, description='Missing or invalid CSRF token.')
+
+
+@bp.route('/api/notifications')
+@login_required
+def api_notifications():
+    from app.notification_service import get_feed
+    return jsonify(get_feed(current_user.id, current_user.role))
+
+
+@bp.route('/api/notifications/<notification_id>/<state>', methods=['POST'])
+@login_required
+def api_notification_state(notification_id, state):
+    from app.notification_service import set_read, get_feed
+    if state not in ('read', 'unread'):
+        abort(404)
+    _check_json_csrf()
+    if not set_read(notification_id, current_user.id, state == 'read'):
+        return jsonify({'error': 'Notification could not be updated.'}), 500
+    return jsonify(get_feed(current_user.id, current_user.role))
+
+
+@bp.route('/api/notifications/read-all', methods=['POST'])
+@login_required
+def api_notifications_read_all():
+    from app.notification_service import mark_all_read, get_feed
+    _check_json_csrf()
+    mark_all_read(current_user.id, current_user.role)
+    return jsonify(get_feed(current_user.id, current_user.role))
+
+
+@bp.route('/api/cron/check-alerts', methods=['GET', 'POST'])
+def cron_check_alerts():
+    """Scheduled alert check for hosting without a background worker.
+
+    Called by Vercel Cron / GitHub Actions / any scheduler with
+    `Authorization: Bearer <CRON_SECRET>`. Reads the latest sensor data and
+    raises the same bloom-risk and battery alerts as the local sampler.
+    """
+    import hmac
+    secret = os.environ.get('CRON_SECRET', '')
+    supplied = request.headers.get('Authorization', '')
+    if not secret or not hmac.compare_digest(supplied, f'Bearer {secret}'):
+        abort(401)
+    from app.live_alert_sync import run_alert_check
+    from app.realtime_db_service import get_latest_sensor_data
+    reading = get_latest_sensor_data(use_cache=False)
+    created = run_alert_check(reading, force=True)
+    return jsonify({'ok': True, 'online': bool(reading and reading.get('is_online')),
+                    'alerts_created': created})
 
 
 @bp.route('/api/sensor-stream')
@@ -629,18 +747,38 @@ def api_sensor_stream():
     if os.environ.get('VERCEL') == '1':
         return Response(status=204)
 
+    from app.notification_service import get_feed, current_version
+    user_id, role = current_user.id, current_user.role
+
     @stream_with_context
     def generate():
         last_key = object()
+        last_feed_version = None
         keepalive_counter = 0
 
         while True:
+            sent = False
             # Alerts are raised by the background sampler, not per client.
             payload = build_live_payload()
             key = payload_fingerprint(payload)
             if key != last_key:
                 last_key = key
                 yield f"data: {json.dumps(payload)}\n\n"
+                sent = True
+
+            # Notifications ride the same connection as a named event, pushed
+            # only when the shared version counter moves.
+            try:
+                version = current_version()
+                if version != last_feed_version:
+                    last_feed_version = version
+                    feed = get_feed(user_id, role)
+                    yield f"event: notifications\ndata: {json.dumps(feed)}\n\n"
+                    sent = True
+            except Exception as exc:
+                current_app.logger.warning('Notification push failed: %s', exc)
+
+            if sent:
                 keepalive_counter = 0
             else:
                 keepalive_counter += 1

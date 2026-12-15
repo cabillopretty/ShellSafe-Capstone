@@ -30,6 +30,17 @@ def _invalidate_alert_caches() -> None:
     _unread_cache['expires'] = 0.0
 
 
+def _alerts_changed() -> None:
+    """Alert read/delete state changed: recount here and tell other sessions
+    (via the notification version counter) so their badges update live."""
+    _invalidate_alert_caches()
+    try:
+        from app.notification_service import _bump_version
+        _bump_version()
+    except Exception as exc:
+        _log.warning('Signalling alert change failed: %s', exc)
+
+
 def _timestamp_sort_key(value: Any) -> float:
     """Normalize mixed Firestore / datetime / string timestamps for sorting."""
     if value is None:
@@ -194,9 +205,10 @@ class FirestoreService:
         updated = 0
         for alert in self.get_all_alerts(exclude_deleted=True):
             if not alert.get('is_acknowledged', False):
-                self.update_alert(alert['id'], {'is_acknowledged': True})
+                self.update_alert(alert['id'], {'is_acknowledged': True}, signal=False)
                 updated += 1
-        _invalidate_alert_caches()
+        if updated:
+            _alerts_changed()
         return updated
 
     def clear_acknowledged_alerts(self) -> int:
@@ -204,8 +216,10 @@ class FirestoreService:
         cleared = 0
         for alert in self.get_all_alerts(exclude_deleted=True):
             if alert.get('is_acknowledged', False):
-                self.delete_alert(alert['id'], permanent=False)
+                self.delete_alert(alert['id'], permanent=False, signal=False)
                 cleared += 1
+        if cleared:
+            _alerts_changed()
         return cleared
     
     def create_alert(self, alert_type: str, risk_level: str, message: str) -> str:
@@ -230,14 +244,19 @@ class FirestoreService:
         }
         _, doc_ref = self.db.collection('alerts').add(alert_data)
         _invalidate_alert_caches()
+        try:
+            from app.notification_service import notify_alert
+            notify_alert(doc_ref.id, alert_type, risk_level, message)
+        except Exception as exc:
+            _log.warning('Alert notification failed: %s', exc)
         return doc_ref.id
     
-    def update_alert(self, alert_id: str, updates: Dict) -> None:
+    def update_alert(self, alert_id: str, updates: Dict, signal: bool = True) -> None:
         """Update an alert document."""
         self.db.collection('alerts').document(alert_id).update(updates)
-        _invalidate_alert_caches()
-    
-    def delete_alert(self, alert_id: str, permanent: bool = False) -> None:
+        _alerts_changed() if signal else _invalidate_alert_caches()
+
+    def delete_alert(self, alert_id: str, permanent: bool = False, signal: bool = True) -> None:
         """
         Delete an alert (soft delete by default).
         
@@ -253,7 +272,7 @@ class FirestoreService:
                 ref.update({'is_deleted': True, 'deleted_at': datetime.utcnow()})
             except NotFound:
                 return
-        _invalidate_alert_caches()
+        _alerts_changed() if signal else _invalidate_alert_caches()
     
     def get_deleted_alerts(self) -> List[Dict]:
         """Get all soft-deleted alerts."""
@@ -267,7 +286,7 @@ class FirestoreService:
             'is_deleted': False,
             'deleted_at': None
         })
-        _invalidate_alert_caches()
+        _alerts_changed()
     
     # ==================== REPORT OPERATIONS ====================
     

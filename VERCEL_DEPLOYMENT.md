@@ -25,6 +25,19 @@ Settings → Environment Variables**, set:
 | `FIREBASE_CREDENTIALS_JSON` | The complete JSON contents of the Firebase service account key |
 | `FIREBASE_DATABASE_URL` | Your Firebase Realtime Database URL |
 
+For email (verification links, temporary passwords, password reset) and the
+scheduled alert check, also set:
+
+| Variable | Value |
+| --- | --- |
+| `SMTP_HOST`, `SMTP_PORT` | e.g. `smtp.gmail.com`, `587` |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | Mail account and its App Password (Gmail: Google Account → Security → App passwords) |
+| `SMTP_FROM` | Sender, e.g. `ShellSafe <you@gmail.com>` |
+| `CRON_SECRET` | A long random value; protects `/api/cron/check-alerts` |
+
+Without the SMTP variables, account and password emails are not sent and the
+admin sees a warning saying so.
+
 Add these variables to Production and Preview only as appropriate. Do not put
 the service-account JSON in GitHub, source files, or a public Vercel variable.
 If the Firebase key was ever exposed, revoke it and create a replacement before
@@ -52,9 +65,19 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
   durable always-running worker. Live values are read when requests arrive.
 - Vercel Functions are short-lived and may be reused inconsistently. Any
   in-memory sensor history/cache is temporary; use Firebase for durable history.
-- If you need continuous alert processing while nobody is viewing the site,
-  run that worker on an always-on service or a scheduled/queued worker rather
-  than relying on the Flask web Function.
+- Alerts on Vercel are raised two ways instead of by the sampler:
+  - while anyone is signed in, each live-data poll also runs the alert check;
+  - when nobody is watching, the **Scheduled alert check** GitHub Action
+    (`.github/workflows/alert-check.yml`) calls `/api/cron/check-alerts` every
+    10 minutes. In the GitHub repo, add the Actions secrets `SHELLSAFE_URL`
+    (your deployment URL, no trailing slash) and `CRON_SECRET` (same value as
+    in Vercel). Vercel's own Cron also works on paid plans; Hobby only allows
+    one run per day.
+  Alert cooldowns are stored in Firestore (`meta/alert_cooldowns`), so these
+  callers never create the same alert twice.
+- Real-time notifications use Server-Sent Events locally and fall back to
+  polling `/api/notifications` every 8 seconds on Vercel. Either way they
+  appear without a page refresh.
 
 ## Initial user accounts
 

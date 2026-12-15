@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<title>{{ subject }}</title>
+<style>
+  /* Clients that support <style> get the responsive tweaks; the inline
+     styles below are the layout everywhere else. */
+  @media (max-width: 620px) {
+    .container { width: 100% !important; }
+    .card { padding: 28px 20px !important; }
+    .btn a { display: block !important; }
+  }
+</style>
+</head>
+<body style="margin:0;padding:0;background:#f9fafc;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">{{ preheader }}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f9fafc;">
+  <tr>
+    <td align="center" style="padding:32px 12px;">
+      <table role="presentation" class="container" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:600px;">
+        <tr>
+          <td class="card" style="background:#ffffff;border:1px solid #e4e6e8;border-top:4px solid #2261dd;border-radius:8px;padding:28px 40px 36px;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#15181e;">
+            <img src="cid:shellsafe-logo" width="144" height="48" alt="ShellSafe" style="display:block;border:0;width:144px;height:48px;margin:0 0 20px -8px;">
+            <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;font-weight:600;color:#15181e;">{{ heading }}</h1>
+            {% block body %}{% endblock %}
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:20px 8px 0;font-family:Segoe UI,Helvetica,Arial,sans-serif;font-size:12px;line-height:1.6;color:#6b6f75;text-align:center;">
+            ShellSafe &middot; IoT shellfish water-quality monitoring<br>
+            You received this email because of activity on your ShellSafe account.
+            If this wasn't you, contact your ShellSafe administrator.
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>

@@ -1,10 +1,184 @@
 {% extends "dashboard_base.html" %}
 {% from "_ui.html" import flashes with context %}
+
+{% set active_users = users|rejectattr('is_active', 'sameas', false)|list %}
+{% set pending_users = users|rejectattr('email_verified')|list %}
+{% set temp_users = users|selectattr('temporary_password')|list %}
+
 {% block content %}
-<div class="page-head"><div><p class="eyebrow">Administration</p><h1>User accounts</h1></div></div>
+<div class="page-head">
+    <div class="page-head-text">
+        <p class="eyebrow">Administration</p>
+        <h1>User accounts</h1>
+        <p>Create authority accounts and manage who can sign in. New accounts get a verification link and a temporary password by email.</p>
+    </div>
+</div>
+
 {{ flashes() }}
-<div class="panel" style="margin-bottom:16px"><h2>Create Authority account</h2><form method="post" class="auth-form">{{ form.hidden_tag() }}<div class="field"><label for="email">Email</label>{{ form.email(class="input", id="email", autocomplete="email") }}</div><button class="btn btn-primary" type="submit">Create account</button></form></div>
-<div class="panel"><div class="table-wrap"><table><thead><tr><th>Email</th><th>Role</th><th>Verified</th><th>Status</th><th>Password</th><th>Actions</th></tr></thead><tbody>
-{% for user in users %}<tr><td>{{ user.email_id }}</td><td>{{ user.role|title }}</td><td>{{ 'Yes' if user.email_verified else 'No' }}</td><td>{{ 'Active' if user.is_active|default(true) else 'Deactivated' }}</td><td>{{ 'Temporary' if user.temporary_password else 'Permanent' }}</td><td>{% if user.role == 'authority' %}<form method="post" action="{{ url_for('main.admin_account_action', user_id=user.id, action='reset-temporary') }}" style="display:inline">{{ form.hidden_tag() }}<button class="btn btn-quiet" type="submit">Reset password</button></form>{% if user.is_active|default(true) %}<form method="post" action="{{ url_for('main.admin_account_action', user_id=user.id, action='deactivate') }}" style="display:inline">{{ form.hidden_tag() }}<button class="btn btn-danger" type="submit">Deactivate</button></form>{% else %}<form method="post" action="{{ url_for('main.admin_account_action', user_id=user.id, action='reactivate') }}" style="display:inline">{{ form.hidden_tag() }}<button class="btn btn-primary" type="submit">Reactivate</button></form>{% endif %}{% endif %}</td></tr>{% endfor %}
-</tbody></table></div></div>
+
+<section class="metrics metrics-4" aria-label="Account summary">
+    <div class="metric">
+        <span class="metric-label">Total accounts</span>
+        <span class="metric-value"><span class="num">{{ users|length }}</span></span>
+        <span class="metric-foot metric-last">{{ users|selectattr('role', 'equalto', 'admin')|list|length }} admin · {{ users|selectattr('role', 'equalto', 'authority')|list|length }} authority</span>
+    </div>
+    <div class="metric">
+        <span class="metric-label">Active</span>
+        <span class="metric-value"><span class="num">{{ active_users|length }}</span></span>
+        <span class="metric-foot metric-last">{{ users|length - active_users|length }} deactivated</span>
+    </div>
+    <div class="metric">
+        <span class="metric-label">Awaiting verification</span>
+        <span class="metric-value"><span class="num">{{ pending_users|length }}</span></span>
+        <span class="metric-foot metric-last">{{ 'Email not confirmed yet' if pending_users else 'Everyone is verified' }}</span>
+    </div>
+    <div class="metric">
+        <span class="metric-label">Temporary password</span>
+        <span class="metric-value"><span class="num">{{ temp_users|length }}</span></span>
+        <span class="metric-foot metric-last">{{ 'Must change on next sign-in' if temp_users else 'All passwords permanent' }}</span>
+    </div>
+</section>
+
+<section class="panel" aria-labelledby="createTitle">
+    <div class="panel-head">
+        <div>
+            <h2 id="createTitle">Create authority account</h2>
+            <p>They receive a branded email with a verification link and a temporary password, then choose their own password on first sign-in.</p>
+        </div>
+    </div>
+    <form method="post" class="create-account" novalidate>
+        {{ form.hidden_tag() }}
+        <div class="field">
+            <label for="email">Email address</label>
+            {% if form.email.errors %}
+            {{ form.email(class="input", id="email", autocomplete="off", placeholder="name@agency.gov.ph", type="email", required=true, aria_invalid="true", aria_describedby="emailError") }}
+            {% else %}
+            {{ form.email(class="input", id="email", autocomplete="off", placeholder="name@agency.gov.ph", type="email", required=true) }}
+            {% endif %}
+            {% if form.email.errors %}<span class="error" id="emailError">{{ form.email.errors[0] }}</span>{% endif %}
+        </div>
+        <button class="btn btn-primary" type="submit"><i class="bi bi-person-plus" aria-hidden="true"></i> Create account</button>
+    </form>
+</section>
+
+<section class="panel" aria-labelledby="listTitle">
+    <div class="panel-head">
+        <div>
+            <h2 id="listTitle">All accounts</h2>
+        </div>
+        <div class="account-tools">
+            <label class="visually-hidden" for="accountSearch">Search accounts</label>
+            <span class="search">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input class="input" id="accountSearch" type="search" placeholder="Search accounts" autocomplete="off" data-account-search>
+            </span>
+        </div>
+    </div>
+
+    {% if users %}
+    <div class="table-wrap">
+        <table class="table accounts-table">
+            <thead>
+                <tr>
+                    <th scope="col">User</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Password</th>
+                    <th scope="col"><span class="visually-hidden">Actions</span></th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for user in users %}
+                {% set is_active = user.is_active is not sameas false %}
+                {% set is_me = user.id == current_user.id %}
+                {% set temp_expired = user.temp_expired %}
+                <tr data-account-row data-search="{{ (user.email_id ~ ' ' ~ user.role ~ ' ' ~ ('active' if is_active else 'deactivated') ~ ' ' ~ ('verified' if user.email_verified else 'pending') ~ ' ' ~ ('temporary' if user.temporary_password else 'permanent'))|lower }}" {% if not is_active %}class="is-inactive"{% endif %}>
+                    <td>
+                        <div class="account-cell">
+                            <span class="avatar" aria-hidden="true">{{ (user.email_id or '?')[0]|upper }}</span>
+                            <span class="account-id">
+                                <span class="account-name">
+                                    <span class="account-email" title="{{ user.email_id }}">{{ user.email_id }}</span>
+                                    {% if is_me %}<span class="tag tag-plain">You</span>{% endif %}
+                                </span>
+                                <span class="account-sub">
+                                    {% if user.email_verified %}<span class="verify is-ok"><i class="bi bi-patch-check-fill" aria-hidden="true"></i>Email verified</span>
+                                    {% else %}<span class="verify is-pending"><i class="bi bi-hourglass-split" aria-hidden="true"></i>Awaiting verification</span>{% endif %}
+                                    <span aria-hidden="true">·</span>
+                                    <span>Added {{ user.created_at|localtime('%b %d, %Y') }}</span>
+                                </span>
+                            </span>
+                        </div>
+                    </td>
+                    <td data-label="Role">
+                        {% if user.role == 'admin' %}<span class="tag tag-paint"><i class="bi bi-shield-lock" aria-hidden="true"></i>Admin</span>
+                        {% else %}<span class="tag"><i class="bi bi-person-badge" aria-hidden="true"></i>Authority</span>{% endif %}
+                    </td>
+                    <td data-label="Status">
+                        {% if is_active %}<span class="badge badge-ok">Active</span>
+                        {% else %}<span class="badge badge-high">Deactivated</span>{% endif %}
+                    </td>
+                    <td data-label="Password">
+                        {% if not user.temporary_password %}<span class="muted">Permanent</span>
+                        {% elif temp_expired %}<span class="badge badge-high" title="Issue a new one with Reset password">Temporary · expired</span>
+                        {% else %}<span class="badge badge-warning" title="Expires {{ user.temporary_password_expires_at|localtime }}">Temporary</span>{% endif %}
+                    </td>
+                    <td>
+                        <div class="row-actions">
+                        {% if user.role == 'authority' %}
+                            <form method="post" action="{{ url_for('main.admin_account_action', user_id=user.id, action='reset-temporary') }}"
+                                  data-confirm="{{ user.email_id }} gets a new temporary password by email. Their current password stops working."
+                                  data-confirm-title="Reset password?" data-confirm-action="Send temporary password">
+                                {{ form.hidden_tag() }}
+                                <button class="btn btn-quiet btn-sm btn-icon" type="submit" aria-label="Reset password for {{ user.email_id }}" title="Reset password"><i class="bi bi-key" aria-hidden="true"></i></button>
+                            </form>
+                            {% if is_active %}
+                            <form method="post" action="{{ url_for('main.admin_account_action', user_id=user.id, action='deactivate') }}"
+                                  data-confirm="{{ user.email_id }} will be signed out and can't sign in until you reactivate the account."
+                                  data-confirm-title="Deactivate account?" data-confirm-action="Deactivate" data-confirm-danger="true">
+                                {{ form.hidden_tag() }}
+                                <button class="btn btn-quiet btn-sm btn-icon btn-danger-text" type="submit" aria-label="Deactivate {{ user.email_id }}" title="Deactivate"><i class="bi bi-person-slash" aria-hidden="true"></i></button>
+                            </form>
+                            {% else %}
+                            <form method="post" action="{{ url_for('main.admin_account_action', user_id=user.id, action='reactivate') }}">
+                                {{ form.hidden_tag() }}
+                                <button class="btn btn-quiet btn-sm btn-icon" type="submit" aria-label="Reactivate {{ user.email_id }}" title="Reactivate"><i class="bi bi-person-check" aria-hidden="true"></i></button>
+                            </form>
+                            {% endif %}
+                        {% else %}
+                            <span class="muted locked" title="Administrator accounts are managed from the server, not from this page."><i class="bi bi-lock" aria-hidden="true"></i>Protected</span>
+                        {% endif %}
+                        </div>
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="empty" data-account-empty hidden><i class="bi bi-search" aria-hidden="true"></i><strong>No matching accounts</strong>Try a different email, role or status.</div>
+    {% else %}
+    <div class="empty"><i class="bi bi-people" aria-hidden="true"></i><strong>No accounts yet</strong>Create the first authority account above.</div>
+    {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    const input = document.querySelector('[data-account-search]');
+    if (!input) return;
+    const rows = Array.from(document.querySelectorAll('[data-account-row]'));
+    const empty = document.querySelector('[data-account-empty]');
+    input.addEventListener('input', function () {
+        const q = input.value.trim().toLowerCase();
+        let shown = 0;
+        rows.forEach(function (row) {
+            const match = !q || row.dataset.search.includes(q);
+            row.hidden = !match;
+            if (match) shown++;
+        });
+        if (empty) empty.hidden = shown !== 0;
+    });
+})();
+</script>
 {% endblock %}

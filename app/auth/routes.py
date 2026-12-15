@@ -7,27 +7,22 @@ from app.auth import bp
 from app.auth.forms import LoginForm, ForgotPasswordForm, ResetPasswordForm, ChangePasswordForm
 from app.models import User
 from app.firestore_service import get_firestore_service
-from app.email_service import send_email
+from app.email_service import send_verification_email, send_password_reset_email
 from werkzeug.security import check_password_hash
 from app.security_service import (
     secure_token, token_digest, generate_temporary_password, validate_password,
     utcnow, parse_timestamp, log_activity, get_security_metadata,
+    temporary_password_expired,
 )
 
 
 def _send_link_email(user, kind: str, token: str) -> None:
     if kind == 'verify':
         link = url_for('auth.verify_email', token=token, _external=True)
-        subject = 'Verify your ShellSafe account'
-        intro = 'Verify your ShellSafe email address.'
+        send_verification_email(user.email, link, int(current_app.config.get('EMAIL_VERIFICATION_HOURS', 24)))
     else:
         link = url_for('auth.reset_password', token=token, _external=True)
-        subject = 'Reset your ShellSafe password'
-        intro = 'Use this secure link to reset your ShellSafe password.'
-
-    text = f'{intro}\n\n{link}\n\nThis link expires soon and can only be used once.'
-    html = f'<p>{intro}</p><p><a href="{link}">Continue</a></p><p>This link expires soon and can only be used once.</p>'
-    send_email(user.email, subject, text, html)
+        send_password_reset_email(user.email, link, int(current_app.config.get('PASSWORD_RESET_HOURS', 1)))
 
 
 def _create_security_token(user, kind: str, hours: int):
@@ -76,14 +71,12 @@ def login():
             log_activity('Failed login', 'Unverified account attempted sign-in', 'Authentication', 'Failed', user=user)
             return redirect(url_for('auth.login'))
 
-        if metadata.get('temporary_password', False):
-            expires = parse_timestamp(metadata.get('temporary_password_expires_at'))
-            if expires is None or expires <= utcnow():
-                db = get_firestore_service()
-                db.db.collection('users').document(user.id).update({'temporary_password': False, 'temporary_password_expires_at': None})
-                log_activity('Failed login', 'Expired temporary password attempted', 'Authentication', 'Failed', user=user)
-                flash('Your temporary password has expired. Use Forgot Password to reset it.', 'error')
-                return redirect(url_for('auth.login'))
+        if temporary_password_expired(metadata):
+            # Keep the temporary flag set so the expired password stays
+            # unusable; only a password reset clears it.
+            log_activity('Failed login', 'Expired temporary password attempted', 'Authentication', 'Failed', user=user)
+            flash('Your temporary password has expired. Use Forgot Password to reset it.', 'error')
+            return redirect(url_for('auth.login'))
 
         login_user(user, remember=form.remember_me.data)
         session['_user_cache'] = {'id': user.id, 'email': user.email, 'role': user.role,
@@ -122,7 +115,10 @@ def forgot_password():
                     _send_link_email(user, 'reset', token)
                     log_activity('Password reset requested', 'Password reset link requested', 'Authentication', 'Success', user=user)
         except Exception as e:
+            # The page stays generic so it never reveals which emails are
+            # registered; the failure goes to the log and the audit trail.
             current_app.logger.warning('Password reset email failed: %s', e)
+            log_activity('Password reset requested', f'Reset email could not be sent: {e}', 'Authentication', 'Failed', record_id=email)
         flash('If that email address is registered, a password reset link has been sent.', 'success')
         return redirect(url_for('auth.login'))
     return render_template('auth/forgot_password.html', title='Forgot password', form=form)
@@ -207,6 +203,11 @@ def verify_email(token):
 @login_required
 def change_password():
     metadata = get_security_metadata(current_user)
+    if temporary_password_expired(metadata):
+        logout_user()
+        session.pop('_user_cache', None)
+        flash('Your temporary password has expired. Use Forgot Password to reset it.', 'error')
+        return redirect(url_for('auth.login'))
     form = ChangePasswordForm()
     if form.validate_on_submit():
         if not current_user.check_password(form.current_password.data):

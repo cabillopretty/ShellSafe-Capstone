@@ -30,7 +30,18 @@ class User(UserMixin):
         self.email_verified = email_verified
         self.temporary_password = temporary_password
         self.is_active = is_active
-    
+
+    # Flask-Login's UserMixin makes is_active a read-only property, so assigning
+    # it above raised AttributeError and broke every sign-in. Back it with a
+    # field so it can be both set and read by Flask-Login.
+    @property
+    def is_active(self) -> bool:
+        return self._is_active
+
+    @is_active.setter
+    def is_active(self, value: bool) -> None:
+        self._is_active = bool(value)
+
     def set_password(self, password: str) -> None:
         """Hash and set the password."""
         self.password_hash = generate_password_hash(password)

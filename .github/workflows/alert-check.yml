@@ -1,0 +1,35 @@
+# Scheduled alert check for the hosted (Vercel) deployment.
+#
+# Vercel Functions cannot run the always-on sensor sampler, so this job calls
+# /api/cron/check-alerts every 10 minutes. The endpoint reads the latest
+# sensor data and raises bloom-risk / battery alerts (and their in-app
+# notifications) even when nobody has the dashboard open.
+#
+# Setup (GitHub repo -> Settings -> Secrets and variables -> Actions):
+#   SHELLSAFE_URL  e.g. https://your-app.vercel.app   (no trailing slash)
+#   CRON_SECRET    same value as the CRON_SECRET env var in Vercel
+# Without both secrets the job skips itself.
+name: Scheduled alert check
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  check-alerts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the alert check endpoint
+        env:
+          SHELLSAFE_URL: ${{ secrets.SHELLSAFE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$SHELLSAFE_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "SHELLSAFE_URL or CRON_SECRET not set; skipping."
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 60 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "$SHELLSAFE_URL/api/cron/check-alerts"

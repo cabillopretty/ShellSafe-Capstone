@@ -1,0 +1,15 @@
+{% extends "email/_base.html" %}
+{% from "email/_macros.html" import para, button, link_fallback, code_box, note %}
+{% block body %}
+{{ para('An administrator created a ShellSafe ' ~ role ~ ' account for you. To activate it:') }}
+<ol style="margin:0 0 20px;padding-left:20px;font-size:15px;line-height:1.7;color:#4c5057;">
+  <li>Verify your email address with the button below.</li>
+  <li>Sign in with your email and the temporary password shown here.</li>
+  <li>Choose your own password. ShellSafe asks for this on your first sign-in.</li>
+</ol>
+{{ code_box('Temporary password', temporary_password) }}
+{{ button('Verify email address', verify_link) }}
+{{ link_fallback(verify_link) }}
+{{ para('Sign in at ' ~ login_url) }}
+{{ note('The temporary password expires in ' ~ temp_hours ~ ' hours and stops working once you set your own. The verification link expires in ' ~ verify_hours ~ ' hours.') }}
+{% endblock %}

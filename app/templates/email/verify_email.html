@@ -1,0 +1,8 @@
+{% extends "email/_base.html" %}
+{% from "email/_macros.html" import para, button, link_fallback, note %}
+{% block body %}
+{{ para('Confirm that this is your email address to finish setting up your ShellSafe account. You can sign in once it is verified.') }}
+{{ button('Verify email address', link) }}
+{{ link_fallback(link) }}
+{{ note('This link expires in ' ~ hours ~ ' hours and works only once. If it has expired, sign in and request a new one from your account profile.') }}
+{% endblock %}
