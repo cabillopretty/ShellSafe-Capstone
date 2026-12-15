@@ -84,3 +84,4 @@ shellsafev2.bin
 *.merged.bin
 firmware/libs/
 firmware/build/
+.vercel
